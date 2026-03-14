@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8">
+    <title>Ocean (Sound)</title>
+    
+
+  </head>
+    
+  <body>
+  <html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UE-Style Ocean Simulation with SFX</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        canvas { display: block; }
+        #overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            pointer-events: none;
+            text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+            z-index: 10;
+        }
+        .label { font-size: 12px; opacity: 0.7; text-transform: uppercase; letter-spacing: 1px; }
+        .title { font-size: 24px; font-weight: bold; margin-bottom: 5px; }
+
+        #audio-prompt {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.8);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            z-index: 100;
+            cursor: pointer;
+            transition: opacity 0.5s;
+        }
+        #audio-prompt.hidden { opacity: 0; pointer-events: none; }
+        .btn {
+            padding: 15px 30px;
+            border: 2px solid white;
+            background: transparent;
+            color: white;
+            font-size: 18px;
+            cursor: pointer;
+            margin-top: 20px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+        .btn:hover { background: white; color: black; }
+    </style>
+</head>
+<body>
+
+    <div id="audio-prompt" onclick="startExperience()">
+        <div class="title">Ocean Simulation</div>
+        <p>Click to start visual & audio experience</p>
+        <button class="btn">Enter Environment</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Water.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Sky.js"></script>
+
+    <script>
+        let scene, camera, renderer, water, sun, controls;
+        let audioCtx, ambientGains = [];
+
+        function init() {
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            document.body.appendChild(renderer.domElement);
+
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 1, 20000);
+            camera.position.set(30, 20, 100);
+
+            sun = new THREE.Vector3();
+
+            const waterGeometry = new THREE.PlaneGeometry(10000, 10000);
+
+            water = new THREE.Water(
+                waterGeometry,
+                {
+                    textureWidth: 512,
+                    textureHeight: 512,
+                    waterNormals: new THREE.TextureLoader().load('https://raw.githubusercontent.com/mrdoob/three.js/master/examples/textures/waternormals.jpg', function (texture) {
+                        texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+                    }),
+                    sunDirection: new THREE.Vector3(),
+                    sunColor: 0xffffff,
+                    waterColor: 0x001e0f,
+                    distortionScale: 3.7,
+                    fog: scene.fog !== undefined
+                }
+            );
+
+            water.rotation.x = -Math.PI / 2;
+            scene.add(water);
+
+            const sky = new THREE.Sky();
+            sky.scale.setScalar(10000);
+            scene.add(sky);
+
+            const skyUniforms = sky.material.uniforms;
+            skyUniforms['turbidity'].value = 10;
+            skyUniforms['rayleigh'].value = 2;
+            skyUniforms['mieCoefficient'].value = 0.005;
+            skyUniforms['mieDirectionalG'].value = 0.8;
+
+            const parameters = { elevation: 2, azimuth: 180 };
+            const pmremGenerator = new THREE.PMREMGenerator(renderer);
+
+            function updateSun() {
+                const phi = THREE.MathUtils.degToRad(90 - parameters.elevation);
+                const theta = THREE.MathUtils.degToRad(parameters.azimuth);
+                sun.setFromSphericalCoords(1, phi, theta);
+                sky.material.uniforms['sunPosition'].value.copy(sun);
+                water.material.uniforms['sunDirection'].value.copy(sun).normalize();
+                scene.environment = pmremGenerator.fromScene(sky).texture;
+            }
+
+            updateSun();
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.maxPolarAngle = Math.PI * 0.495;
+            controls.target.set(0, 5, 0);
+            controls.minDistance = 40.0;
+            controls.maxDistance = 500.0;
+            controls.update();
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        // Web Audio SFX Generation
+        function initAudio() {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            
+            // 1. Deep Rumble (Brown Noise)
+            const brownNoise = createNoiseBuffer('brown');
+            const swell = audioCtx.createBufferSource();
+            swell.buffer = brownNoise;
+            swell.loop = true;
+
+            const swellFilter = audioCtx.createBiquadFilter();
+            swellFilter.type = 'lowpass';
+            swellFilter.frequency.setValueAtTime(400, audioCtx.currentTime);
+
+            const swellGain = audioCtx.createGain();
+            swellGain.gain.value = 0.15;
+
+            swell.connect(swellFilter);
+            swellFilter.connect(swellGain);
+            swellGain.connect(audioCtx.destination);
+            swell.start();
+
+            // 2. High Lapping (White Noise)
+            const whiteNoise = createNoiseBuffer('white');
+            const lap = audioCtx.createBufferSource();
+            lap.buffer = whiteNoise;
+            lap.loop = true;
+
+            const lapFilter = audioCtx.createBiquadFilter();
+            lapFilter.type = 'bandpass';
+            lapFilter.frequency.setValueAtTime(1200, audioCtx.currentTime);
+            lapFilter.Q.value = 0.5;
+
+            const lapGain = audioCtx.createGain();
+            lapGain.gain.value = 0.02;
+
+            lap.connect(lapFilter);
+            lapFilter.connect(lapGain);
+            lapGain.connect(audioCtx.destination);
+            lap.start();
+
+            ambientGains = { swellGain, lapGain, swellFilter, lapFilter };
+        }
+
+        function createNoiseBuffer(type) {
+            const bufferSize = audioCtx.sampleRate * 2;
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const output = buffer.getChannelData(0);
+            let lastOut = 0;
+
+            for (let i = 0; i < bufferSize; i++) {
+                if (type === 'brown') {
+                    const white = Math.random() * 2 - 1;
+                    output[i] = (lastOut + (0.02 * white)) / 1.02;
+                    lastOut = output[i];
+                    output[i] *= 3.5; // Correction for volume
+                } else {
+                    output[i] = Math.random() * 2 - 1;
+                }
+            }
+            return buffer;
+        }
+
+        function updateAudioDynamics() {
+            if (!audioCtx) return;
+            const time = performance.now() * 0.001;
+            
+            // Modulate SFX based on "wave" cycle
+            const swellCycle = (Math.sin(time * 0.4) + 1) / 2; // slow swell
+            const lapCycle = (Math.cos(time * 1.2) + 1) / 2;  // faster lapping
+
+            ambientGains.swellGain.gain.setTargetAtTime(0.05 + (swellCycle * 0.1), audioCtx.currentTime, 0.1);
+            ambientGains.swellFilter.frequency.setTargetAtTime(200 + (swellCycle * 300), audioCtx.currentTime, 0.1);
+            
+            ambientGains.lapGain.gain.setTargetAtTime(0.01 + (lapCycle * 0.03), audioCtx.currentTime, 0.1);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function startExperience() {
+            document.getElementById('audio-prompt').classList.add('hidden');
+            init();
+            initAudio();
+            animate();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            render();
+        }
+
+        function render() {
+            const time = performance.now() * 0.001;
+            water.material.uniforms['time'].value += 1.0 / 60.0;
+            
+            // Sync audio dynamics with visual time
+            updateAudioDynamics();
+
+            // Subtle camera bobbing to match audio swell
+            camera.position.y += Math.sin(time * 0.5) * 0.005;
+            
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
+    
+  </body>
+  
+</html>
